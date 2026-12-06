@@ -350,6 +350,9 @@
 
   function invalidateTextures() {
     TEX_CACHE = {};
+    if (TS.GL3D && typeof TS.GL3D.invalidateTextures === "function") {
+      TS.GL3D.invalidateTextures();
+    }
   }
 
   // --- 2D Icon & Vector Primitives ---
@@ -901,7 +904,7 @@
     c.stroke();
 
     if (cam && cam.zoom > 1.1) {
-      c.font = "700 13px Barlow Condensed,sans-serif";
+      c.font = "700 13px Bahnschrift,'DIN Condensed','Arial Narrow','Segoe UI',sans-serif";
       c.textAlign = "right";
       c.fillStyle = "rgba(180,210,235,0.75)";
       c.fillText(cam.zoom.toFixed(1) + "x", cx + R0 - 16, cy + R0 - 12);
@@ -1045,6 +1048,7 @@
     return L;
   }
 
+  // Faceted low-poly 3D box renderer for crisp Home/Agents character showcases (zero extra WebGL contexts)
   function showChar(cv, agid, t) {
     if (!cv) return;
     var c = cv.getContext("2d");
@@ -1053,28 +1057,217 @@
     c.clearRect(0, 0, W, H);
     if (cv.dataset.ag !== "fav") {
       var g = c.createLinearGradient(0, 0, 0, H);
-      g.addColorStop(0, "#1a2836");
-      g.addColorStop(1, "#0a1017");
+      g.addColorStop(0, "#162230");
+      g.addColorStop(1, "#090e15");
       c.fillStyle = g;
       c.fillRect(0, 0, W, H);
     }
-    var e = {
-      x: 0, y: 0, z: 0, a: Math.PI + t * 0.9,
-      hp: 100, team: 0, agid: agid, sw: 0.75, ph: t * 3.2, name: ""
+
+    var CFG = TS.CFG;
+    var P = (CFG && CFG.CHAR_PAL && CFG.CHAR_PAL[agid]) || (CFG && CFG.CHAR_PAL && CFG.CHAR_PAL.volt) || {
+      sk: "#e0a86d", top: "#f5c542", pt: "#2b2f3a", hd: "#3a2a1a", hs: 0
     };
-    var M = {
-      px: -82, py: 0, pa: 0, ez: 20,
-      FOV: 0.95, W: W, H: H, HZ: H * 0.5, KZ: 0.9 * H * 1.9
-    };
-    var L = buildChar(e, M, 0);
-    var f = PJ(M, 0, 0, 0);
-    if (f) {
-      c.fillStyle = "rgba(0,0,0,0.4)";
-      c.beginPath();
-      c.ellipse(f[0], f[1], H * 0.17, H * 0.04, 0, 0, 6.2832);
-      c.fill();
+    var accent = (CFG && CFG.AGENT_COLORS && CFG.AGENT_COLORS[agid]) || "#4aa3df";
+    var yaw = Math.PI + t * 0.72;
+    var cy = Math.cos(yaw);
+    var sy = Math.sin(yaw);
+    var ph = t * 2.8;
+    var legSw = Math.sin(ph) * 0.24;
+    var armSw = Math.sin(ph) * 0.16;
+    var bob = Math.abs(Math.sin(ph)) * 0.6;
+    var bw = P.bw ? P.bw * 1.05 : 5.2;
+
+    // Camera positioned in front looking toward origin (Y up)
+    var camZ = -58;
+    var camY = 17.5;
+    var fl = H * 1.48;
+    var cx = W * 0.5;
+    var cyScr = H * 0.52;
+    var light = [0.48, 0.72, -0.50];
+
+    var faces = [];
+
+    function pushBox(ox, oy, oz, sx, syH, sz, col, pitchX, rollZ, emissive) {
+      var hx = sx * 0.5;
+      var hy = syH * 0.5;
+      var hz = sz * 0.5;
+      var cp = Math.cos(pitchX || 0);
+      var sp = Math.sin(pitchX || 0);
+      var cr = Math.cos(rollZ || 0);
+      var sr = Math.sin(rollZ || 0);
+
+      var verts = [
+        [-hx, -hy, -hz], [hx, -hy, -hz], [hx, hy, -hz], [-hx, hy, -hz],
+        [-hx, -hy, hz],  [hx, -hy, hz],  [hx, hy, hz],  [-hx, hy, hz]
+      ];
+      var world = [];
+      for (var i = 0; i < 8; i++) {
+        var vx = verts[i][0];
+        var vy = verts[i][1];
+        var vz = verts[i][2];
+        // Local roll Z then pitch X
+        var rx = vx * cr - vy * sr;
+        var ry = vx * sr + vy * cr;
+        var rz = vz;
+        var py = ry * cp - rz * sp;
+        var pz = ry * sp + rz * cp;
+        // Translate to character local space
+        var lx = rx + ox;
+        var ly = py + oy;
+        var lz = pz + oz;
+        // Rotate around character Y axis (yaw)
+        var wx = lx * cy + lz * sy;
+        var wy = ly;
+        var wz = -lx * sy + lz * cy;
+        world.push([wx, wy, wz]);
+      }
+
+      var quads = [
+        [0, 1, 2, 3], [5, 4, 7, 6],
+        [4, 0, 3, 7], [1, 5, 6, 2],
+        [3, 2, 6, 7], [4, 5, 1, 0]
+      ];
+      for (var q = 0; q < 6; q++) {
+        var idx = quads[q];
+        var p0 = world[idx[0]];
+        var p1 = world[idx[1]];
+        var p2 = world[idx[2]];
+        var p3 = world[idx[3]];
+        var ux = p1[0] - p0[0], uy = p1[1] - p0[1], uz = p1[2] - p0[2];
+        var vx2 = p2[0] - p0[0], vy2 = p2[1] - p0[1], vz2 = p2[2] - p0[2];
+        var nx = uy * vz2 - uz * vy2;
+        var ny = uz * vx2 - ux * vz2;
+        var nz = ux * vy2 - uy * vx2;
+        var nl = Math.hypot(nx, ny, nz) || 1;
+        nx /= nl; ny /= nl; nz /= nl;
+        // View vector from face center to camera (0, camY, camZ)
+        var mx = (p0[0] + p1[0] + p2[0] + p3[0]) * 0.25;
+        var my = (p0[1] + p1[1] + p2[1] + p3[1]) * 0.25;
+        var mz = (p0[2] + p1[2] + p2[2] + p3[2]) * 0.25;
+        var vxCam = -mx;
+        var vyCam = camY - my;
+        var vzCam = camZ - mz;
+        if (nx * vxCam + ny * vyCam + nz * vzCam <= 0) continue;
+
+        var pts = [];
+        var avgDepth = 0;
+        var behind = false;
+        for (var k = 0; k < 4; k++) {
+          var wp = world[idx[k]];
+          var dz = wp[2] - camZ;
+          if (dz < 2) { behind = true; break; }
+          avgDepth += dz;
+          pts.push([cx + (wp[0] * fl) / dz, cyScr - ((wp[1] - camY) * fl) / dz]);
+        }
+        if (behind) continue;
+        var ndl = Math.max(0, nx * light[0] + ny * light[1] + nz * light[2]);
+        var shade = emissive ? 1.18 : (0.48 + ndl * 0.72 + (ny > 0 ? ny * 0.14 : 0));
+        faces.push({ d: avgDepth * 0.25, pts: pts, col: shadeColor(col, shade), em: !!emissive });
+      }
     }
-    paintItems(c, L, 1);
+
+    // Ground glow shadow
+    var gfY = cyScr - ((0 - camY) * fl) / (0 - camZ);
+    var sg = c.createRadialGradient(cx, gfY, 2, cx, gfY, H * 0.19);
+    sg.addColorStop(0, "rgba(0,0,0,0.52)");
+    sg.addColorStop(0.65, "rgba(0,0,0,0.22)");
+    sg.addColorStop(1, "rgba(0,0,0,0)");
+    c.fillStyle = sg;
+    c.beginPath();
+    c.ellipse(cx, gfY, H * 0.2, H * 0.048, 0, 0, 6.2832);
+    c.fill();
+
+    // Articulated tactical legs & boots
+    [-1, 1].forEach(function (side) {
+      var lx = side * 2.3;
+      var ang = legSw * side;
+      var fz = Math.sin(ang) * 3.8;
+      var lift = Math.max(0, -Math.sin(ph) * side) * 1.1;
+      pushBox(lx, 10.6 + bob, fz * 0.4, 3.1, 6.4, 3.3, P.pt, ang, 0);
+      pushBox(lx, 4.9 + lift, fz * 0.85, 2.7, 5.6, 3.0, P.pt, -ang * 0.5, 0);
+      pushBox(lx, 1.3 + lift, fz + 0.9, 2.9, 2.5, 4.8, "#181d24", 0, 0);
+    });
+
+    // Long tactical coat for Perde
+    if (P.coat) {
+      pushBox(0, 10.2 + bob, -0.5, bw * 1.72, 7.6, 5.4, P.top, 0, 0);
+    }
+
+    // Utility belt & tactical armored torso + chestplate
+    pushBox(0, 13.8 + bob, 0, bw * 1.56, 1.8, 5.1, "#1b2028", 0, 0);
+    pushBox(0, 18.6 + bob, 0, bw * 1.68, 8.6, 5.2, P.top, 0, 0);
+    pushBox(0, 19.2 + bob, 2.55, bw * 1.25, 5.6, 1.1, "#1e2630", 0, 0);
+    pushBox(0, 19.6 + bob, 3.1, bw * 0.88, 1.6, 0.5, accent, 0, 0, true);
+    // Back tactical pack
+    pushBox(0, 18.8 + bob, -3.1, bw * 0.95, 5.4, 1.8, "#232a34", 0, 0);
+
+    // Angled shoulder pauldrons
+    pushBox(-bw * 1.02, 22.0 + bob, 0, 3.2, 2.7, 4.2, accent, 0, 0.16);
+    pushBox(bw * 1.02, 22.0 + bob, 0, 3.2, 2.7, 4.2, accent, 0, -0.16);
+
+    // Right arm holding tactical rifle
+    pushBox(bw * 1.06, 18.6 + bob, 1.5, 2.4, 5.8, 2.6, P.top, -0.45, 0);
+    pushBox(bw * 0.82, 17.5 + bob, 5.2, 2.1, 2.1, 5.4, "#242b34", 0, 0);
+    // Faceted 3D tactical rifle in hands
+    pushBox(bw * 0.55, 18.0 + bob, 8.8, 1.5, 2.1, 12.2, "#232931", 0, 0);
+    pushBox(bw * 0.55, 19.2 + bob, 7.6, 1.2, 0.9, 6.2, accent, 0, 0);
+    pushBox(bw * 0.55, 18.3 + bob, 16.4, 0.85, 0.85, 5.2, "#7d8896", 0, 0);
+    pushBox(bw * 0.55, 15.6 + bob, 9.5, 1.1, 3.4, 1.8, "#181d24", 0.2, 0);
+
+    // Left arm
+    pushBox(-bw * 1.06, 18.0 + bob, -armSw * 4, 2.4, 5.6, 2.5, P.top, armSw, 0);
+    pushBox(-bw * 1.06, 13.6 + bob, armSw * 4 + 0.8, 2.0, 4.8, 2.1, P.sk, -0.25, 0);
+
+    // Neck & faceted head
+    pushBox(0, 23.6 + bob, 0, 2.4, 1.8, 2.4, P.sk, 0, 0);
+    var headY = 27.2 + bob;
+    pushBox(0, headY, 0, 5.4, 5.6, 5.4, P.sk, 0, 0);
+
+    // Agent-specific tactical headgear & visor
+    if (P.hs === 0) {
+      pushBox(0, headY + 2.7, -0.3, 5.8, 2.1, 6.0, P.hd, 0, 0);
+      pushBox(0, headY + 1.5, -2.5, 5.6, 3.4, 1.6, P.hd, 0, 0);
+    } else if (P.hs === 1) {
+      // Tactical helmet
+      pushBox(0, headY + 2.2, -0.2, 6.3, 3.2, 6.4, P.hd, 0, 0);
+      pushBox(0, headY + 0.9, 2.8, 5.8, 0.8, 1.2, "#1c222b", 0, 0);
+    } else if (P.hs === 2) {
+      // Tactical hood (Hayalet)
+      pushBox(0, headY + 1.2, -0.8, 6.8, 6.6, 6.6, P.hd, 0, 0);
+      pushBox(0, headY + 0.2, 2.5, 4.4, 2.6, 1.0, "#12131c", 0, 0);
+      pushBox(-1.1, headY + 0.5, 3.05, 1.1, 0.65, 0.3, "#c49dff", 0, 0, true);
+      pushBox(1.1, headY + 0.5, 3.05, 1.1, 0.65, 0.3, "#c49dff", 0, 0, true);
+    } else if (P.hs === 3) {
+      // Tactical cap
+      pushBox(0, headY + 2.4, -0.2, 5.9, 2.2, 6.0, P.hd, 0, 0);
+      pushBox(0, headY + 1.6, 3.4, 5.2, 0.7, 2.6, P.hd, 0.1, 0);
+    }
+    if (P.lh) {
+      pushBox(0, headY - 1.2, -3.5, 2.4, 6.4, 2.0, P.hd, 0.2, 0);
+    }
+    if (P.vz) {
+      pushBox(0, headY + 0.4, 2.85, 4.9, 1.4, 0.7, P.vz, 0, 0, true);
+    } else if (P.hs !== 2) {
+      pushBox(-1.2, headY + 0.4, 2.8, 0.95, 0.7, 0.35, "#10141a", 0, 0);
+      pushBox(1.2, headY + 0.4, 2.8, 0.95, 0.7, 0.35, "#10141a", 0, 0);
+    }
+
+    // Painter's depth sort & crisp facet draw
+    faces.sort(function (a, b) { return b.d - a.d; });
+    for (var fi = 0; fi < faces.length; fi++) {
+      var f = faces[fi];
+      c.fillStyle = f.col;
+      c.beginPath();
+      c.moveTo(f.pts[0][0], f.pts[0][1]);
+      c.lineTo(f.pts[1][0], f.pts[1][1]);
+      c.lineTo(f.pts[2][0], f.pts[2][1]);
+      c.lineTo(f.pts[3][0], f.pts[3][1]);
+      c.closePath();
+      c.fill();
+      c.strokeStyle = f.em ? "rgba(255,255,255,0.28)" : "rgba(0,0,0,0.18)";
+      c.lineWidth = 0.8;
+      c.stroke();
+    }
   }
 
   function stopShow() {
@@ -1087,16 +1280,20 @@
     if (!cvs.length) return;
     var id = ++SHOW_RUN_ID;
     var t0 = performance.now();
+    var lastDraw = -1000;
 
     function loop(ts) {
       if (id !== SHOW_RUN_ID) return;
       var scr = TS.G && TS.G.scr;
       if (scr && scr !== "home" && scr !== "chars" && scr !== "sel" && scr !== "lobby") return;
-      var t = (ts - t0) / 1000;
-      for (var i = 0; i < cvs.length; i++) {
-        var cv = cvs[i];
-        var ag = cv.dataset.ag === "fav" ? (TS.PROF ? TS.PROF.fav : "volt") : cv.dataset.ag;
-        showChar(cv, ag, t);
+      if (ts - lastDraw >= 38) {
+        lastDraw = ts;
+        var t = (ts - t0) / 1000;
+        for (var i = 0; i < cvs.length; i++) {
+          var cv = cvs[i];
+          var ag = cv.dataset.ag === "fav" ? (TS.PROF ? TS.PROF.fav : "volt") : cv.dataset.ag;
+          showChar(cv, ag, t);
+        }
       }
       requestAnimationFrame(loop);
     }
@@ -1211,7 +1408,7 @@
         var ix = Math.min(NR - 1, Math.max(0, hp[0] >> 1));
         if (ZB[ix] > o.pd - 6 || thru) {
           var fs = Math.max(11, Math.min(18, ((M.KZ * T) / o.pd) * 0.32));
-          c.font = "700 " + (fs | 0) + "px Barlow Condensed,sans-serif";
+          c.font = "700 " + (fs | 0) + "px Bahnschrift,'DIN Condensed','Arial Narrow','Segoe UI',sans-serif";
           c.textAlign = "center";
           c.fillStyle = "rgba(0,0,0,0.6)";
           c.fillText(e.name, hp[0] + 1, hp[1] - 7);
@@ -1302,7 +1499,7 @@
         c.fill();
 
         if (viewerTeam === R.atkT && o.d < T * 14) {
-          c.font = "700 13px Barlow Condensed,sans-serif";
+          c.font = "700 13px Bahnschrift,'DIN Condensed','Arial Narrow','Segoe UI',sans-serif";
           c.textAlign = "center";
           c.fillStyle = "rgba(8,12,17,0.72)";
           c.fillRect(cj[0] - 26, cj[1] - 28, 52, 16);
@@ -1725,7 +1922,7 @@
     }
 
     if (MS.callouts && MS.callouts.length) {
-      c.font = "700 20px Barlow Condensed,sans-serif";
+      c.font = "700 20px Bahnschrift,'DIN Condensed','Arial Narrow','Segoe UI',sans-serif";
       c.textAlign = "center";
       c.fillStyle = "rgba(255,255,255,0.34)";
       for (var ci = 0; ci < MS.callouts.length; ci++) {
@@ -1734,7 +1931,7 @@
       }
     }
 
-    c.font = "700 36px Barlow Condensed,sans-serif";
+    c.font = "700 36px Bahnschrift,'DIN Condensed','Arial Narrow','Segoe UI',sans-serif";
     c.textAlign = "center";
     for (var si = 0; si < MS.sites.length; si++) {
       var sl = MS.sites[si];
@@ -1868,7 +2065,7 @@
       c.fillRect(e.x - 16, e.y - 24, 32, 5);
       c.fillStyle = "#4fd39a";
       c.fillRect(e.x - 16, e.y - 24, (32 * Math.max(0, e.hp)) / 100, 5);
-      c.font = "700 22px Barlow Condensed,sans-serif";
+      c.font = "700 22px Bahnschrift,'DIN Condensed','Arial Narrow','Segoe UI',sans-serif";
       c.textAlign = "center";
       c.fillStyle = "#ffffff";
       c.fillText(e.name, e.x, e.y + 34);
@@ -1910,17 +2107,17 @@
     c.globalAlpha = 1;
 
     c.textAlign = "center";
-    c.font = "700 36px Barlow Condensed,sans-serif";
+    c.font = "700 36px Bahnschrift,'DIN Condensed','Arial Narrow','Segoe UI',sans-serif";
     c.fillStyle = "#ffffff";
     c.fillText(myScore, cx - 83, 44);
     c.fillText(oppScore, cx + 83, 44);
 
-    c.font = "700 26px Barlow Condensed,sans-serif";
+    c.font = "700 26px Bahnschrift,'DIN Condensed','Arial Narrow','Segoe UI',sans-serif";
     c.fillStyle = spikeOn || tm <= 10 ? "#ff4655" : "#ece8e1";
     c.fillText(Math.floor(tm / 60) + ":" + ("0" + (tm % 60)).slice(-2), cx, 35);
 
     var sideLabel = R.atkT === localTeam ? "SALDIRI" : "SAVUNMA";
-    c.font = "700 12px Barlow Condensed,sans-serif";
+    c.font = "700 12px Bahnschrift,'DIN Condensed','Arial Narrow','Segoe UI',sans-serif";
     c.fillStyle = spikeOn ? "#ffd23f" : "#9aa4ae";
     c.fillText((spikeOn ? "SPIKE · " : "") + sideLabel + " · TUR " + (G ? G.r : 1), cx, 51);
 
@@ -1942,7 +2139,7 @@
           c.fillStyle = AGC[e.agid] || "#8a9bb0";
           circ(c, x, y, 14, 1);
           c.fillStyle = "#0b0f14";
-          c.font = "700 16px Barlow Condensed,sans-serif";
+          c.font = "700 16px Bahnschrift,'DIN Condensed','Arial Narrow','Segoe UI',sans-serif";
           c.fillText(TS.CFG.agentInitial(e.agid), x, y + 5);
           c.fillStyle = "#000000";
           c.fillRect(x - 14, y + 20, 28, 4);
@@ -1966,7 +2163,7 @@
         circ(c, x, y, 17, 0);
 
         if (dir < 0) {
-          c.font = "700 11px Barlow Condensed,sans-serif";
+          c.font = "700 11px Bahnschrift,'DIN Condensed','Arial Narrow','Segoe UI',sans-serif";
           c.fillStyle = dead ? "#6b7580" : isSpec ? "#ffd23f" : "#cfd6de";
           c.fillText(e.name.slice(0, 9), x, y + 38);
         }
@@ -1986,7 +2183,7 @@
         ? "P2P · " + Math.round(ping) + "ms" + code
         : "P2P · " + (host ? "HOST" : "BAĞLI") + code;
 
-      c.font = "700 13px Barlow Condensed,sans-serif";
+      c.font = "700 13px Bahnschrift,'DIN Condensed','Arial Narrow','Segoe UI',sans-serif";
       var tw = c.measureText(label).width;
       var pw = tw + 26;
       c.fillStyle = "rgba(8,12,17,0.78)";
@@ -2044,7 +2241,7 @@
       c.fillStyle = "#0b0f14";
       c.fillRect(x - bw * 0.5, cy + bw * 0.5 - 17, 22, 17);
       c.fillStyle = ACC;
-      c.font = "700 15px Barlow Condensed,sans-serif";
+      c.font = "700 15px Bahnschrift,'DIN Condensed','Arial Narrow','Segoe UI',sans-serif";
       c.textAlign = "center";
       c.fillText(sl.key, x - bw * 0.5 + 11, cy + bw * 0.5 - 4);
 
@@ -2057,7 +2254,7 @@
         c.fillStyle = ready ? "#7fe0ff" : "#3a4048";
         circ(c, x + bw * 0.5 - 9, cy + bw * 0.5 - 9, 4, 1);
         if (sl.charges > 1) {
-          c.font = "700 12px Barlow Condensed,sans-serif";
+          c.font = "700 12px Bahnschrift,'DIN Condensed','Arial Narrow','Segoe UI',sans-serif";
           c.fillStyle = "#7fe0ff";
           c.fillText("x" + sl.charges, x + bw * 0.5 - 12, cy - bw * 0.5 + 13);
         }
@@ -2070,12 +2267,12 @@
     c.fillRect(hx - 144, cy - 42, 152, 92);
 
     c.textAlign = "right";
-    c.font = "700 54px Barlow Condensed,sans-serif";
+    c.font = "700 54px Bahnschrift,'DIN Condensed','Arial Narrow','Segoe UI',sans-serif";
     c.fillStyle = cam.hp < 30 ? "#ff4655" : "#ece8e1";
     c.fillText(Math.ceil(Math.max(0, cam.hp)), hx - 2, cy + 12);
 
     if (cam.sh > 0) {
-      c.font = "700 22px Barlow Condensed,sans-serif";
+      c.font = "700 22px Bahnschrift,'DIN Condensed','Arial Narrow','Segoe UI',sans-serif";
       c.fillStyle = "#5fb3e6";
       c.fillText("+" + Math.ceil(cam.sh), hx - 92, cy + 10);
     }
@@ -2091,7 +2288,7 @@
     c.fillStyle = "#5fb3e6";
     c.fillRect(hx - 134, cy + 28, 132 * Math.max(0, Math.min(1, (cam.sh || 0) / 50)), 5);
 
-    c.font = "700 12px Barlow Condensed,sans-serif";
+    c.font = "700 12px Bahnschrift,'DIN Condensed','Arial Narrow','Segoe UI',sans-serif";
     c.fillStyle = "#9aa4ae";
     c.fillText("SAĞLIK · ZIRH", hx - 2, cy + 45);
 
@@ -2107,11 +2304,11 @@
     c.textAlign = "left";
     if (!knife && aw) {
       var ammoText = cam.rl > 0 ? "..." : "" + (curAmmo || 0);
-      c.font = "700 52px Barlow Condensed,sans-serif";
+      c.font = "700 52px Bahnschrift,'DIN Condensed','Arial Narrow','Segoe UI',sans-serif";
       c.fillStyle = curAmmo <= Math.max(2, Math.floor(aw.mag * 0.2)) && cam.rl <= 0 ? "#ff4655" : "#ece8e1";
       c.fillText(ammoText, ax, cy + 12);
       var nw = c.measureText(ammoText).width;
-      c.font = "700 22px Barlow Condensed,sans-serif";
+      c.font = "700 22px Bahnschrift,'DIN Condensed','Arial Narrow','Segoe UI',sans-serif";
       c.fillStyle = "#9aa4ae";
       c.fillText("/ " + aw.mag, ax + nw + 6, cy + 12);
 
@@ -2123,7 +2320,7 @@
         c.fillRect(ax, cy - 35, 144 * prog, 5);
       }
     } else {
-      c.font = "700 30px Barlow Condensed,sans-serif";
+      c.font = "700 30px Bahnschrift,'DIN Condensed','Arial Narrow','Segoe UI',sans-serif";
       c.fillStyle = "#ece8e1";
       c.fillText("BIÇAK", ax, cy + 8);
     }
@@ -2147,7 +2344,7 @@
       c.lineWidth = 1.5;
       c.strokeRect(lx, ly - 24, lw, 20);
       c.fillStyle = "#ffd23f";
-      c.font = "700 13px Barlow Condensed,sans-serif";
+      c.font = "700 13px Bahnschrift,'DIN Condensed','Arial Narrow','Segoe UI',sans-serif";
       c.textAlign = "center";
       c.fillText("◆ SPIKE TAŞIYORSUN [F]", lx + lw * 0.5, ly - 10);
     }
@@ -2167,7 +2364,7 @@
         c.fillStyle = "#ff4655";
         c.fillRect(lx, ry, 3, 22);
       }
-      c.font = "700 13px Barlow Condensed,sans-serif";
+      c.font = "700 13px Bahnschrift,'DIN Condensed','Arial Narrow','Segoe UI',sans-serif";
       c.textAlign = "left";
       c.fillStyle = row.on ? "#ffd23f" : "#6b7580";
       c.fillText("[" + row.num + "]", lx + 8, ry + 15);
@@ -2207,14 +2404,14 @@
     c.fillRect(x0, y0, pw, 3);
 
     c.textAlign = "center";
-    c.font = "700 24px Barlow Condensed,sans-serif";
+    c.font = "700 24px Bahnschrift,'DIN Condensed','Arial Narrow','Segoe UI',sans-serif";
     c.fillStyle = "#ece8e1";
     c.fillText("SKOR TABLOSU   " + (scores[localTeam] || 0) + " – " + (scores[1 - localTeam] || 0), W * 0.5, y0 + 32);
 
     var y = y0 + 50;
     for (var t = 0; t < teams.length; t++) {
       var tm = teams[t];
-      c.font = "700 15px Barlow Condensed,sans-serif";
+      c.font = "700 15px Bahnschrift,'DIN Condensed','Arial Narrow','Segoe UI',sans-serif";
       c.textAlign = "left";
       c.fillStyle = tm.col;
       c.fillText(tm.title, x0 + 16, y + 16);
@@ -2245,12 +2442,12 @@
           skull(c, x0 + 34, my - 1, 8, "#8d99a6");
         } else {
           c.fillStyle = "#0b0f14";
-          c.font = "700 13px Barlow Condensed,sans-serif";
+          c.font = "700 13px Bahnschrift,'DIN Condensed','Arial Narrow','Segoe UI',sans-serif";
           c.textAlign = "center";
           c.fillText(TS.CFG.agentInitial(e.agid), x0 + 34, my + 4);
         }
 
-        c.font = "700 17px Barlow Condensed,sans-serif";
+        c.font = "700 17px Bahnschrift,'DIN Condensed','Arial Narrow','Segoe UI',sans-serif";
         c.textAlign = "left";
         c.fillStyle = dead ? "#6b7580" : "#ece8e1";
         var nameStr = e.name + (isLocal ? " (sen)" : "");
@@ -2258,7 +2455,7 @@
 
         var nw = c.measureText(nameStr).width;
         if (online) {
-          c.font = "700 11px Barlow Condensed,sans-serif";
+          c.font = "700 11px Bahnschrift,'DIN Condensed','Arial Narrow','Segoe UI',sans-serif";
           if (e.human) {
             c.fillStyle = "rgba(79,211,154,0.22)";
             c.fillRect(x0 + 62 + nw, y + 6, 44, 14);
@@ -2274,11 +2471,11 @@
         if (tm.ally && e.hasSpike && !dead) {
           var sxOff = x0 + 62 + nw + (online ? 50 : 0);
           c.fillStyle = "#ffd23f";
-          c.font = "700 12px Barlow Condensed,sans-serif";
+          c.font = "700 12px Bahnschrift,'DIN Condensed','Arial Narrow','Segoe UI',sans-serif";
           c.fillText("◆ SPIKE", sxOff, y + 18);
         }
 
-        c.font = "700 16px Barlow Condensed,sans-serif";
+        c.font = "700 16px Bahnschrift,'DIN Condensed','Arial Narrow','Segoe UI',sans-serif";
         c.textAlign = "center";
         c.fillStyle = dead ? "#6b7580" : "#bfc7cf";
         c.fillText(getEntityWeaponName(e), x0 + pw * 0.54, y + 19);
@@ -2387,7 +2584,7 @@
     }
 
     // Site letters
-    c.font = "700 10px Barlow Condensed,sans-serif";
+    c.font = "700 10px Bahnschrift,'DIN Condensed','Arial Narrow','Segoe UI',sans-serif";
     c.textAlign = "center";
     for (var si = 0; si < MS.sites.length; si++) {
       var sl = MS.sites[si];
@@ -2515,7 +2712,7 @@
     c.translate(W * 0.5, H * 0.5 + 58);
     c.scale(pop, pop);
 
-    c.font = "700 26px Barlow Condensed,sans-serif";
+    c.font = "700 26px Bahnschrift,'DIN Condensed','Arial Narrow','Segoe UI',sans-serif";
     var tw = c.measureText(label).width;
     var bw = Math.max(132, tw + 44);
     var bh = 34;
@@ -2541,7 +2738,7 @@
 
   function drawSpectateBanner(c, W, text, accentCol) {
     c.save();
-    c.font = "700 16px Barlow Condensed,sans-serif";
+    c.font = "700 16px Bahnschrift,'DIN Condensed','Arial Narrow','Segoe UI',sans-serif";
     var tw = c.measureText(text).width;
     var bw = tw + 34;
     var bx = (W - bw) * 0.5;
@@ -2558,12 +2755,139 @@
     c.restore();
   }
 
+  // Project a 3D world point (simX, simZ, simY) using the exact camera basis as TS.GL3D
+  function project3DToHud(wx, wy, wz, camPos, fwd, right, up, tanHalfX, tanHalfY, W, H) {
+    var dx = wx - camPos[0];
+    var dy = wy - camPos[1];
+    var dz = wz - camPos[2];
+    var zCam = dx * fwd[0] + dy * fwd[1] + dz * fwd[2];
+    if (zCam < 1.5) return null;
+    var xCam = dx * right[0] + dy * right[1] + dz * right[2];
+    var yCam = dx * up[0] + dy * up[1] + dz * up[2];
+    var ndcX = xCam / (zCam * tanHalfX);
+    var ndcY = yCam / (zCam * tanHalfY);
+    if (ndcX < -1.2 || ndcX > 1.2 || ndcY < -1.2 || ndcY > 1.2) return null;
+    return [(0.5 + ndcX * 0.5) * W, (0.5 - ndcY * 0.5) * H, zCam];
+  }
+
+  function draw3DOverlayLabels(c, W, H, cam, R, MS, CFG, ST, viewerTeam) {
+    var T = MS.T;
+    var zoom = cam.zoom && cam.zoom > 0 ? cam.zoom : 1;
+    var hfov = (((ST.fov || 66) * Math.PI) / 180) / zoom;
+    var aspect = W / H;
+    var tanHalfX = Math.tan(hfov * 0.5);
+    var tanHalfY = tanHalfX / aspect;
+    var kickVal = cam.kick !== undefined ? cam.kick : (cam.kickY || 0);
+    var a = cam.a || 0;
+    var pit = Math.max(-1.35, Math.min(1.35, (cam.pit || 0) + kickVal));
+    var fx = Math.cos(a) * Math.cos(pit);
+    var fy = Math.sin(pit);
+    var fz = Math.sin(a) * Math.cos(pit);
+    var rx = -fz, rz = fx;
+    var rl = Math.hypot(rx, rz) || 1;
+    rx /= rl; rz /= rl;
+    var fwd = [fx, fy, fz];
+    var right = [rx, 0, rz];
+    var up = [-rz * fy, rz * fx - rx * fz, rx * fy];
+    var camEye = (cam.eye !== undefined ? cam.eye : MS.EH) + (cam.z || 0);
+    var camPos = [cam.x, camEye, cam.y];
+
+    var revealed = false;
+    if (R.reveal) {
+      revealed = typeof R.reveal === "number" ? R.reveal > 0 : (R.reveal[viewerTeam] || 0) > 0;
+    }
+
+    // Floating site markers (A / B / C) when visible
+    var siteCols = { A: "#ff4655", B: "#4aa3df", C: "#b07cff" };
+    var sites = ["A", "B", "C"];
+    for (var si = 0; si < sites.length; si++) {
+      var sKey = sites[si];
+      var sList = MS.TL && MS.TL[sKey];
+      if (!sList || !sList.length) continue;
+      var stTile = sList[Math.floor(sList.length * 0.5)] || sList[0];
+      var sxW = stTile[0] * T + T * 0.5;
+      var szW = stTile[1] * T + T * 0.5;
+      if (TS.Maps && TS.Maps.los && !TS.Maps.los(cam, { x: sxW, y: szW, z: 42 }, R.smokes, 42)) continue;
+      var sp = project3DToHud(sxW, 46, szW, camPos, fwd, right, up, tanHalfX, tanHalfY, W, H);
+      if (sp) {
+        var fsS = Math.max(14, Math.min(34, (650 / sp[2]) | 0));
+        c.font = "700 " + fsS + "px Bahnschrift,'DIN Condensed','Arial Narrow','Segoe UI',sans-serif";
+        c.textAlign = "center";
+        c.fillStyle = "rgba(8,12,17,0.68)";
+        c.fillText(sKey, sp[0] + 1, sp[1] + 1);
+        c.fillStyle = siteCols[sKey] || "#ff4655";
+        c.fillText(sKey, sp[0], sp[1]);
+      }
+    }
+
+    // Ally & revealed enemy nameplates
+    if (R.e) {
+      for (var ei = 0; ei < R.e.length; ei++) {
+        var e = R.e[ei];
+        if (e === cam || e.hp <= 0) continue;
+        var isAlly = e.team === viewerTeam;
+        if (!isAlly && !revealed) continue;
+        if (isAlly && TS.Maps && TS.Maps.los && !TS.Maps.los(cam, e, R.smokes)) continue;
+        var np = project3DToHud(e.x, (e.z || 0) + 35, e.y, camPos, fwd, right, up, tanHalfX, tanHalfY, W, H);
+        if (!np) continue;
+        var fs = Math.max(11, Math.min(18, (2400 / np[2]) | 0));
+        c.font = "700 " + fs + "px Bahnschrift,'DIN Condensed','Arial Narrow','Segoe UI',sans-serif";
+        c.textAlign = "center";
+        c.fillStyle = "rgba(0,0,0,0.65)";
+        c.fillText(e.name, np[0] + 1, np[1] + 1);
+        c.fillStyle = isAlly ? ST.ally : ST.enemy;
+        c.fillText(e.name, np[0], np[1]);
+      }
+    }
+
+    // Floating [F] weapon pickup prompt
+    if (R.drops && R.drops.length && cam.hp > 0) {
+      var best = null;
+      var bestDist = 1e9;
+      for (var di = 0; di < R.drops.length; di++) {
+        var dr = R.drops[di];
+        var d2 = Math.hypot(dr.x - cam.x, dr.y - cam.y);
+        if (d2 > T * 2.2) continue;
+        var dp = project3DToHud(dr.x, 12, dr.y, camPos, fwd, right, up, tanHalfX, tanHalfY, W, H);
+        if (!dp) continue;
+        var offC = Math.abs(dp[0] - W * 0.5);
+        if (offC < 150 && d2 < bestDist) {
+          bestDist = d2;
+          var wDef = CFG.WEAPONS[dr.wid];
+          best = {
+            name: wDef ? wDef.n : dr.wid,
+            accent: (CFG.WEAPON_COLORS && CFG.WEAPON_COLORS[dr.wid]) || "#ffd23f",
+            sx: dp[0],
+            sy: dp[1]
+          };
+        }
+      }
+      if (best) {
+        var pkText = "[F] " + best.name;
+        c.font = "700 15px Bahnschrift,'DIN Condensed','Arial Narrow','Segoe UI',sans-serif";
+        var ptw = c.measureText(pkText).width;
+        var pbw = ptw + 20;
+        var pbx = Math.max(10, Math.min(W - pbw - 10, best.sx - pbw * 0.5));
+        var pby = Math.max(70, Math.min(H - 120, best.sy - 26));
+        c.fillStyle = "rgba(8,12,17,0.84)";
+        c.fillRect(pbx, pby, pbw, 22);
+        c.strokeStyle = best.accent;
+        c.lineWidth = 1.4;
+        c.strokeRect(pbx, pby, pbw, 22);
+        c.textAlign = "center";
+        c.fillStyle = "#ece8e1";
+        c.fillText(pkText, pbx + pbw * 0.5, pby + 16);
+      }
+    }
+  }
+
   // --- Main Frame Renderer ---
 
-  function draw(keys) {
+  function draw(keys, swayX, swayY) {
     if (typeof document === "undefined") return;
     var cv = document.getElementById("cv");
     if (!cv) return;
+    var glcv = document.getElementById("glcv");
     var R = TS.R;
     var G = TS.G;
     var MS = TS.Maps && TS.Maps.State;
@@ -2592,21 +2916,50 @@
     var viewerTeam = cam ? cam.team : localTeam;
     var tm = R.tm || 0;
 
+    c.save();
+    c.setTransform(1, 0, 0, 1, 0, 0);
+    c.clearRect(0, 0, cv.width, cv.height);
+    c.scale(cv.width / W, cv.height / H);
+
+    var did3D = false;
     if (useTopDown) {
+      if (glcv) glcv.style.visibility = "hidden";
       var fogTop = isDead && hasLivingAlly && !!(TS.Net && TS.Net.isOnline && TS.Net.isOnline());
       topView(c, fogTop);
     } else {
       var zoom = cam.zoom && cam.zoom > 0 ? cam.zoom : 1;
       var FOV = ((ST.fov * Math.PI) / 180) / zoom;
+      var camKnife = TS.Sim && TS.Sim.isKnife ? TS.Sim.isKnife(cam) : cam.activeSlot === 3;
+      var camW = TS.Sim && TS.Sim.activeWeapon ? TS.Sim.activeWeapon(cam) : null;
+      var scoped = zoom > 1.12 && !!(camW && camW.zoom) && !camKnife;
+
+      var want3D = (ST.gfx || "3d") !== "2d" && !!(TS.GL3D && glcv);
+      if (want3D) {
+        did3D = !!TS.GL3D.renderFrame(glcv, {
+          cam: cam,
+          p: p,
+          R: R,
+          G: G,
+          viewerTeam: viewerTeam,
+          scoped: scoped,
+          swayX: swayX || 0,
+          swayY: swayY || 0,
+          skinOf: CFG.skinOf
+        });
+      }
+      if (glcv) {
+        glcv.style.visibility = did3D ? "visible" : "hidden";
+      }
+
+      if (did3D) {
+        draw3DOverlayLabels(c, W, H, cam, R, MS, CFG, ST, viewerTeam);
+      } else {
       var TH = CFG.THEMES[ST.theme] || CFG.THEMES.sehir;
       var textures = buildTextures(ST.theme);
       var KZ = 0.9 * H * zoom;
       var kickVal = cam.kick !== undefined ? cam.kick : (cam.kickY || 0);
       var HZ = H * 0.5 + (((cam.pit || 0) + kickVal) * W) / FOV;
       var camEye = (cam.eye !== undefined ? cam.eye : MS.EH) + (cam.z || 0);
-      var camKnife = TS.Sim && TS.Sim.isKnife ? TS.Sim.isKnife(cam) : cam.activeSlot === 3;
-      var camW = TS.Sim && TS.Sim.activeWeapon ? TS.Sim.activeWeapon(cam) : null;
-      var scoped = zoom > 1.12 && !!(camW && camW.zoom) && !camKnife;
 
       // Sky & floor gradients
       var gSky = c.createLinearGradient(0, HZ - 260, 0, HZ);
@@ -2834,7 +3187,7 @@
         if (item.k === "t") {
           var tidx = Math.min(NR - 1, Math.max(0, (sx / 2) | 0));
           if (sx > 0 && sx < W && ZB[tidx] > item.pd) {
-            c.font = "700 " + (Math.min(90, Math.max(12, shSprite * 0.5)) | 0) + "px Barlow Condensed,sans-serif";
+            c.font = "700 " + (Math.min(90, Math.max(12, shSprite * 0.5)) | 0) + "px Bahnschrift,'DIN Condensed','Arial Narrow','Segoe UI',sans-serif";
             c.textAlign = "center";
             c.fillStyle = rgbaOf(SITE_COLORS[item.l] || "#ff4655", 0.85);
             c.fillText(item.l, sx, fy - shSprite * 1.6);
@@ -2875,7 +3228,7 @@
       if (bestPickupRef.item) {
         var pk = bestPickupRef.item;
         var pkText = "[F] " + pk.name;
-        c.font = "700 15px Barlow Condensed,sans-serif";
+        c.font = "700 15px Bahnschrift,'DIN Condensed','Arial Narrow','Segoe UI',sans-serif";
         var ptw = c.measureText(pkText).width;
         var pbw = ptw + 20;
         var pbx = Math.max(10, Math.min(W - pbw - 10, pk.sx - pbw * 0.5));
@@ -2910,6 +3263,7 @@
           c.stroke();
         }
       }
+      } // end 2.5D CPU fallback
 
       // Atmospheric immersion veil when camera stands inside smoke or poison cloud
       if (R.smokes) {
@@ -2931,13 +3285,15 @@
         }
       }
 
-      // 1st-person viewmodel or scope overlay
-      var vmScale = W / 768;
-      c.save();
-      c.scale(vmScale, vmScale);
-      if (scoped) scopeOv(c, cam, 768, 480);
-      else viewModel(c, cam, 768, 480);
-      c.restore();
+      // 1st-person scope overlay (or 2D viewmodel only in 2.5D fallback)
+      if (scoped || !did3D) {
+        var vmScale = W / 768;
+        c.save();
+        c.scale(vmScale, vmScale);
+        if (scoped) scopeOv(c, cam, 768, 480);
+        else viewModel(c, cam, 768, 480);
+        c.restore();
+      }
 
       // Directional damage indicator arc
       var isLocalCam = !!(p && cam && cam.id === p.id);
@@ -2992,7 +3348,7 @@
       var rk = rs.kills !== undefined ? rs.kills : (R.kills || 0);
       c.fillStyle = "rgba(10,16,22,0.78)";
       c.fillRect(0, 0, W, 28);
-      c.font = "700 18px Barlow Condensed,sans-serif";
+      c.font = "700 18px Bahnschrift,'DIN Condensed','Arial Narrow','Segoe UI',sans-serif";
       c.fillStyle = "#ece8e1";
       c.fillText(
         "POLİGON · İsabet %" + acc + " · Kafa " + (rs.heads || 0) + " · Öldürme " + rk + " · N/B silah değiştir · 1-3 slot · P çık",
@@ -3029,7 +3385,7 @@
 
     // Killfeed (top-left, below online pill if online)
     var feedY0 = (TS.Net && TS.Net.isOnline && TS.Net.isOnline()) ? 56 : 46;
-    c.font = "700 17px Barlow Condensed,sans-serif";
+    c.font = "700 17px Bahnschrift,'DIN Condensed','Arial Narrow','Segoe UI',sans-serif";
     if (R.feed) {
       var feedSlice = R.feed.slice(0, 5);
       for (var fdi = 0; fdi < feedSlice.length; fdi++) {
@@ -3066,7 +3422,7 @@
         skull(c, W * 0.5, H * 0.5 + 112, 30 * pu, "#ff4655");
         c.restore();
         c.textAlign = "center";
-        c.font = "700 22px Barlow Condensed,sans-serif";
+        c.font = "700 22px Bahnschrift,'DIN Condensed','Arial Narrow','Segoe UI',sans-serif";
         c.fillStyle = "rgba(255,255,255," + skAlpha.toFixed(2) + ")";
         c.fillText(skInfo.n + (skInfo.hs ? "  ·  KAFADAN" : ""), W * 0.5, H * 0.5 + 162);
       }
@@ -3074,7 +3430,7 @@
       var msgText = p.msg || R.msg;
       if (msgT > 0 && msgText) {
         c.textAlign = "center";
-        c.font = "700 22px Barlow Condensed,sans-serif";
+        c.font = "700 22px Bahnschrift,'DIN Condensed','Arial Narrow','Segoe UI',sans-serif";
         c.fillStyle = "rgba(255,255,255," + Math.min(1, msgT).toFixed(2) + ")";
         c.fillText(msgText, W * 0.5, H - 135);
       }
@@ -3083,15 +3439,15 @@
     // Center round banners (freeze / round over / plant & defuse progress)
     c.textAlign = "center";
     if (R.freeze > 0) {
-      c.font = "700 42px Barlow Condensed,sans-serif";
+      c.font = "700 42px Bahnschrift,'DIN Condensed','Arial Narrow','Segoe UI',sans-serif";
       c.fillStyle = "#ffffff";
       c.fillText("Başlıyor " + Math.ceil(R.freeze), W * 0.5, H * 0.5 - 40);
     } else if (R.over >= 0) {
       var wonRound = R.over === localTeam;
-      c.font = "700 42px Barlow Condensed,sans-serif";
+      c.font = "700 42px Bahnschrift,'DIN Condensed','Arial Narrow','Segoe UI',sans-serif";
       c.fillStyle = wonRound ? "#4fd39a" : "#ff4655";
       c.fillText(wonRound ? "TUR SENİN" : "TUR KAYBEDİLDİ", W * 0.5, H * 0.5 - 50);
-      c.font = "700 20px Barlow Condensed,sans-serif";
+      c.font = "700 20px Bahnschrift,'DIN Condensed','Arial Narrow','Segoe UI',sans-serif";
       c.fillStyle = "#ece8e1";
       c.fillText(R.why || "", W * 0.5, H * 0.5 - 22);
     } else if (cam && cam.hp > 0) {
@@ -3108,7 +3464,7 @@
         c.fillRect(W * 0.5 - 98, 126, 196, 5);
         c.fillStyle = "#ffd23f";
         c.fillRect(W * 0.5 - 98, 126, 196 * frac, 5);
-        c.font = "700 18px Barlow Condensed,sans-serif";
+        c.font = "700 18px Bahnschrift,'DIN Condensed','Arial Narrow','Segoe UI',sans-serif";
         c.fillStyle = "#ffd23f";
         c.fillText(actText, W * 0.5, 120);
       }
@@ -3118,6 +3474,8 @@
     if (isTabHeld(keys)) {
       drawBoard(c, W, H, localTeam, R, G);
     }
+
+    c.restore();
   }
 
   TS.Render = {

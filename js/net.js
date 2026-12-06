@@ -19,7 +19,7 @@
   var PEER_WAIT_MS = 4000;         // Max wait for deferred PeerJS CDN script
   var JOIN_TIMEOUT_MS = 10000;     // Max wait for PeerJS join handshake
   var LOCAL_JOIN_TIMEOUT_MS = 4000;// Max wait for BroadcastChannel host response
-  var LOCAL_STALE_MS = 6500;       // Stale threshold for local BroadcastChannel peers
+  var LOCAL_STALE_MS = 30000;      // Stale threshold for local BroadcastChannel peers (beforeunload sends instant bye)
   var MAX_CREATE_RETRIES = 5;
 
   var PEER_OPTS = {
@@ -990,6 +990,8 @@
     }
   }
 
+  var hostLiveFallbackTimer = null;
+
   function startHostHousekeeping(token) {
     stopHostHousekeeping();
     hostHousekeepTimer = setInterval(function () {
@@ -1013,12 +1015,32 @@
         advanceBuyCountdown(1);
       }
     }, 1000);
+
+    // Keep authoritative P2P simulation & 20 Hz snapshots alive even if host tab is backgrounded
+    hostLiveFallbackTimer = setInterval(function () {
+      if (token !== sessionToken || state.role !== "host") {
+        stopHostHousekeeping();
+        return;
+      }
+      if (!lobby || lobby.phase !== "live" || !TS.R || TS.R.stop || TS.R.paused) return;
+      var now = Date.now();
+      if (now - lastTickHostAt > 110) {
+        if (TS.Sim && typeof TS.Sim.step === "function") {
+          TS.Sim.step(0.05);
+        }
+        tickHost(0.05);
+      }
+    }, 50);
   }
 
   function stopHostHousekeeping() {
     if (hostHousekeepTimer) {
       clearInterval(hostHousekeepTimer);
       hostHousekeepTimer = null;
+    }
+    if (hostLiveFallbackTimer) {
+      clearInterval(hostLiveFallbackTimer);
+      hostLiveFallbackTimer = null;
     }
   }
 

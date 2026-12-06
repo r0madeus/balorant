@@ -13,7 +13,20 @@
   var uiError = "";
   var lobbyBusy = false;
   var paused = false;
+  var swayX = 0;
+  var swayY = 0;
   var isTouchDevice = typeof window !== "undefined" && ("ontouchstart" in window || (navigator && navigator.maxTouchPoints > 0));
+  var glCanvasEl = null;
+
+  function getPersistentGLCanvas() {
+    if (!glCanvasEl && typeof document !== "undefined") {
+      glCanvasEl = document.createElement("canvas");
+      glCanvasEl.id = "glcv";
+      glCanvasEl.width = 1280;
+      glCanvasEl.height = 800;
+    }
+    return glCanvasEl;
+  }
 
   function esc(str) {
     return String(str == null ? "" : str)
@@ -57,6 +70,8 @@
 
   function clearInputs() {
     K = {};
+    swayX = 0;
+    swayY = 0;
     localMouse.fire = false;
     localMouse.shot = false;
     localMouse.altFire = false;
@@ -132,6 +147,7 @@
 
   function resetST() {
     Object.assign(TS.ST, TS.CFG.DEFAULT_ST);
+    TS.ST.gfx = "3d";
     TS.saveSettings();
     if (TS.Audio) TS.Audio.applyVol();
     if (TS.Render && TS.Render.invalidateTextures) TS.Render.invalidateTextures();
@@ -242,7 +258,6 @@
     if (TS.Net && TS.Net.isOnline()) {
       mp.sel.ready = !mp.sel.ready;
       TS.Net.sendBuy(mp.sel);
-      render();
       return;
     }
     TS.Sim.applyBuy(mp, mp.sel);
@@ -636,7 +651,7 @@
       "<div>Kredi: <b>" + rem + "</b> · Ulti: <b>" + mp.ult + "/7</b>" + (mp.ult >= 7 ? " (HAZIR)" : "") + "</div>" +
       "<div>Elinde: <b>" + (mp.sel.primary ? W[mp.sel.primary].n : "Yok") + "</b> + <b>" + W[mp.sel.sidearm].n + "</b></div>" +
       (online && lobby
-        ? '<div><span class="pill host">SÜRE: ' + Math.max(0, Math.ceil(lobby.buyTimer || 0)) + " sn</span></div>"
+        ? '<div><span id="buy-timer" class="pill host">SÜRE: ' + Math.max(0, Math.ceil(lobby.buyTimer || 0)) + " sn</span></div>"
         : "") +
       "</div>";
 
@@ -702,9 +717,9 @@
         if (m.peerId === myPeer) myReady = !!m.ready;
       });
       mp.sel.ready = myReady;
-      h += '<button class="go' + (myReady ? " ok" : "") + '" onclick="TS.UI.confirmBuy()">' +
+      h += '<button id="buy-ready-btn" class="go' + (myReady ? " ok" : "") + '" onclick="TS.UI.confirmBuy()">' +
         (myReady ? "Hazır ✓ (İptal et)" : "Hazır") + "</button>" +
-        ' <span class="mute" style="margin-left:10px">' + readyCount + " / " + humanCount + " oyuncu hazır</span>";
+        ' <span id="buy-ready-count" class="mute" style="margin-left:10px">' + readyCount + " / " + humanCount + " oyuncu hazır</span>";
     } else {
       h += '<button class="go" onclick="TS.UI.confirmBuy()">Turu başlat</button>';
     }
@@ -844,9 +859,15 @@
     }
 
     if (G.scr === "set") {
+      var gfxMode = TS.ST.gfx || "3d";
       h +=
         "<h2>Ayarlar</h2>" +
         "<section>" +
+        '<div class="row"><span>Grafik motoru</span><div class="lobby-actions">' +
+        [["3d", "3D WebGL"], ["2d", "2.5D Klasik"]].map(function (it) {
+          return '<button class="opt' + (gfxMode === it[0] ? " on" : "") + '" style="padding:6px 12px" onclick="TS.UI.setST(\'gfx\',\'' + it[0] + '\');TS.UI.render()"><b>' + it[1] + "</b></button>";
+        }).join("") +
+        "</div></div>" +
         rangeRow("Fare hassasiyeti", "sens", 0.05, 2, 0.05) +
         rangeRow("Dokunmatik hassasiyet", "tsens", 0.1, 2, 0.05) +
         rangeRow("Görüş açısı (FOV)", "fov", 50, 100, 1) +
@@ -876,8 +897,14 @@
     if (G.scr === "live") {
       app.className = "live";
       app.innerHTML =
-        '<div class="stage"><canvas id="cv" width="960" height="600"></canvas><div id="pause-slot"></div></div>' +
+        '<div class="stage"><canvas id="cv" class="hud-ov" width="1280" height="800"></canvas><div id="pause-slot"></div></div>' +
         touchPadHtml();
+      var stage = app.querySelector(".stage");
+      var glcv = getPersistentGLCanvas();
+      if (stage && glcv) {
+        glcv.style.visibility = "visible";
+        stage.insertBefore(glcv, stage.firstChild);
+      }
       bindLiveCanvas();
       renderPauseOverlay();
       return;
@@ -961,11 +988,19 @@
       if (!p || p.hp <= 0) return;
       var z = p.zoom || 1;
       if (document.pointerLockElement === cv) {
-        p.a += e.movementX * 0.0012 * TS.ST.sens / z;
-        p.pit = Math.max(-0.5, Math.min(0.5, p.pit - e.movementY * 0.0012 * TS.ST.sens / z));
+        var mx = e.movementX || 0;
+        var my = e.movementY || 0;
+        p.a += mx * 0.0012 * TS.ST.sens / z;
+        p.pit = Math.max(-0.5, Math.min(0.5, p.pit - my * 0.0012 * TS.ST.sens / z));
+        swayX = Math.max(-1, Math.min(1, swayX + (mx * 0.004 * TS.ST.sens) / z));
+        swayY = Math.max(-1, Math.min(1, swayY + (my * 0.004 * TS.ST.sens) / z));
       } else if (e.pointerType === "touch" && e.buttons) {
-        p.a += (e.clientX - localMouse.lx) * 0.003 * TS.ST.tsens / z;
-        p.pit = Math.max(-0.5, Math.min(0.5, p.pit - (e.clientY - localMouse.ly) * 0.0022 * TS.ST.tsens / z));
+        var tx = e.clientX - localMouse.lx;
+        var ty = e.clientY - localMouse.ly;
+        p.a += tx * 0.003 * TS.ST.tsens / z;
+        p.pit = Math.max(-0.5, Math.min(0.5, p.pit - ty * 0.0022 * TS.ST.tsens / z));
+        swayX = Math.max(-1, Math.min(1, swayX + (tx * 0.008 * TS.ST.tsens) / z));
+        swayY = Math.max(-1, Math.min(1, swayY + (ty * 0.008 * TS.ST.tsens) / z));
         localMouse.lx = e.clientX;
         localMouse.ly = e.clientY;
       }
@@ -1000,7 +1035,9 @@
     if (!p) return null;
     var z = p.zoom || 1;
     if (K.ArrowRight || K.ArrowLeft) {
-      p.a += ((K.ArrowRight ? 1 : 0) - (K.ArrowLeft ? 1 : 0)) * 2.4 * dt / z;
+      var turnDir = (K.ArrowRight ? 1 : 0) - (K.ArrowLeft ? 1 : 0);
+      p.a += turnDir * 2.4 * dt / z;
+      swayX = Math.max(-1, Math.min(1, swayX + (turnDir * 2.5 * dt) / z));
     }
     var sdVal = (K.d ? 1 : 0) - (K.a ? 1 : 0);
     var inp = {
@@ -1082,8 +1119,14 @@
       }
     }
 
+    var swayDecay = Math.exp(-10 * dt);
+    swayX *= swayDecay;
+    swayY *= swayDecay;
+    if (Math.abs(swayX) < 0.0005) swayX = 0;
+    if (Math.abs(swayY) < 0.0005) swayY = 0;
+
     if (TS.Render && TS.Render.draw) {
-      TS.Render.draw(K);
+      TS.Render.draw(K, swayX, swayY);
     }
     rafId = requestAnimationFrame(loop);
   }
@@ -1183,6 +1226,29 @@
             stopLoop();
             releasePointerLock();
             paused = false;
+          }
+          if (phase === "buy" && G.scr === "buy") {
+            var timerEl = document.getElementById("buy-timer");
+            var readyCntEl = document.getElementById("buy-ready-count");
+            var readyBtnEl = document.getElementById("buy-ready-btn");
+            if (timerEl && readyCntEl && readyBtnEl && lobby) {
+              timerEl.textContent = "SÜRE: " + Math.max(0, Math.ceil(lobby.buyTimer || 0)) + " sn";
+              var rc = 0;
+              var hc = 0;
+              var myPeer = TS.Net.getLocalPeerId();
+              var myR = false;
+              (lobby.members || []).forEach(function (m) {
+                hc++;
+                if (m.ready) rc++;
+                if (m.peerId === myPeer) myR = !!m.ready;
+              });
+              var mp = getLocalMatchPlayer();
+              if (mp && mp.sel) mp.sel.ready = myR;
+              readyCntEl.textContent = rc + " / " + hc + " oyuncu hazır";
+              readyBtnEl.className = "go" + (myR ? " ok" : "");
+              readyBtnEl.textContent = myR ? "Hazır ✓ (İptal et)" : "Hazır";
+              return;
+            }
           }
           G.scr = phase;
           render();

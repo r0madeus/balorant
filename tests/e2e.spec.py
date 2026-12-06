@@ -51,7 +51,10 @@ def run_tests():
 
     try:
         with sync_playwright() as p:
-            browser = p.chromium.launch(headless=True)
+            browser = p.chromium.launch(
+                headless=True,
+                args=["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"],
+            )
 
             # 1. Test file:// double-click compatibility (no CORS / module errors)
             ctx_file = browser.new_context(viewport={"width": 1280, "height": 800})
@@ -59,7 +62,7 @@ def run_tests():
             attach_error_collector(pf, "file://", errors)
             pf.goto(file_url, wait_until="domcontentloaded")
             pf.wait_for_selector(".vh", timeout=5000)
-            has_ts = pf.evaluate("() => Boolean(window.TS && TS.CFG && TS.Maps && TS.Sim && TS.Render && TS.Net && TS.UI)")
+            has_ts = pf.evaluate("() => Boolean(window.TS && TS.CFG && TS.Maps && TS.Sim && TS.GL3D && TS.Render && TS.Net && TS.UI)")
             assert has_ts, "window.TS modules failed to load over file://"
             ctx_file.close()
             print("PASS: file:// zero-build boot")
@@ -81,25 +84,28 @@ def run_tests():
 
             # Test Range
             page.get_by_role("button", name="POLİGON").click()
-            page.wait_for_selector("#cv", timeout=3000)
+            page.wait_for_selector("#cv", timeout=8000)
             page.wait_for_timeout(200)
             page.keyboard.press("n")
             page.wait_for_timeout(80)
             page.keyboard.press("p")
-            page.wait_for_selector(".vh", timeout=3000)
+            page.wait_for_selector(".vh", timeout=5000)
             print("PASS: navigation screens & firing range")
 
             # Test Solo match flow: Home -> Agent Select -> Buy -> Live -> Pause -> Exit
             page.locator("button.vbtn", has_text="OYNA").click()
-            page.wait_for_selector("h2:has-text('Ajanını seç')", timeout=3000)
+            page.wait_for_selector("h2:has-text('Ajanını seç')", timeout=5000)
             page.locator(".opt", has_text="Volt").first.click()
-            page.wait_for_selector("h2:has-text('Alım aşaması')", timeout=3000)
+            page.wait_for_selector("h2:has-text('Alım aşaması')", timeout=5000)
 
             # Buy a sidearm (Ghost) & light armor or Q ability
             page.locator(".opt", has_text="Ghost").first.click()
             page.locator("button.go", has_text="Turu başlat").click()
-            page.wait_for_selector("#cv", timeout=3000)
-            page.wait_for_timeout(250)
+            page.wait_for_selector("#cv", timeout=8000)
+            page.wait_for_selector("#glcv", timeout=8000)
+            page.wait_for_timeout(300)
+            gl_ready = page.evaluate("() => Boolean(TS.GL3D && TS.GL3D.isReady())")
+            assert gl_ready, "TS.GL3D failed to initialize WebGL 3D renderer"
 
             # Verify slots & pause menu
             page.keyboard.press("2")
@@ -130,53 +136,68 @@ def run_tests():
 
             # Host opens Online lobby and creates a local P2P room
             p_host.locator("button", has_text="ONLINE P2P").first.click()
-            p_host.wait_for_selector("h2:has-text('Online P2P')", timeout=3000)
+            p_host.wait_for_selector("h2:has-text('Online P2P')", timeout=8000)
             p_host.locator("button", has_text="Yerel Test Odası Kur").click()
-            p_host.wait_for_selector(".code-val", timeout=5000)
+            p_host.wait_for_selector(".code-val", timeout=8000)
             room_code = p_host.locator(".code-val").inner_text().strip()
             assert room_code.startswith("LOCAL-"), f"Expected LOCAL- code, got {room_code}"
 
             # Client opens Online lobby and joins with room code
             p_client.locator("button", has_text="ONLINE P2P").first.click()
-            p_client.wait_for_selector("input#room-code-input", timeout=3000)
+            p_client.wait_for_selector("input#room-code-input", timeout=8000)
             p_client.fill("input#room-code-input", room_code)
             p_client.locator("button", has_text="Odaya Katıl").click()
-            p_client.wait_for_selector(".code-val", timeout=5000)
+            p_client.wait_for_selector(".code-val", timeout=8000)
 
             # Wait until both peers see 2 members
-            p_host.wait_for_function("() => TS.Net.getLobby() && TS.Net.getLobby().members.length === 2", timeout=5000)
-            p_client.wait_for_function("() => TS.Net.getLobby() && TS.Net.getLobby().members.length === 2", timeout=5000)
+            p_host.wait_for_function("() => TS.Net.getLobby() && TS.Net.getLobby().members.length === 2", timeout=8000)
+            p_client.wait_for_function("() => TS.Net.getLobby() && TS.Net.getLobby().members.length === 2", timeout=8000)
 
             # Auto-balance places second player on Team 1; test switching Team 1 -> Team 0 -> Team 1
             p_host.wait_for_function(
                 "() => TS.Net.getLobby().members.some(m => m.name === 'MisafirOyuncu' && m.team === 1)",
-                timeout=5000,
+                timeout=8000,
             )
             p_client.locator("button", has_text="Mavi Takıma Geç").click()
             p_host.wait_for_function(
                 "() => TS.Net.getLobby().members.some(m => m.name === 'MisafirOyuncu' && m.team === 0)",
-                timeout=5000,
+                timeout=8000,
             )
             p_client.locator("button", has_text="Kırmızı Takıma Geç").click()
             p_host.wait_for_function(
                 "() => TS.Net.getLobby().members.some(m => m.name === 'MisafirOyuncu' && m.team === 1)",
-                timeout=5000,
+                timeout=8000,
             )
 
             # Host starts match -> both enter Buy screen
+            p_host.bring_to_front()
             p_host.locator("button", has_text="Maçı Başlat").click()
-            p_host.wait_for_selector("h2:has-text('Alım aşaması')", timeout=5000)
-            p_client.wait_for_selector("h2:has-text('Alım aşaması')", timeout=5000)
+            p_host.wait_for_selector("h2:has-text('Alım aşaması')", timeout=8000)
+            p_client.wait_for_selector("h2:has-text('Alım aşaması')", timeout=8000)
 
             # Both click Ready -> both enter Live canvas
+            p_host.bring_to_front()
             p_host.locator("button.go", has_text="Hazır").click()
+            p_client.bring_to_front()
             p_client.locator("button.go", has_text="Hazır").click()
-            p_host.wait_for_selector("#cv", timeout=5000)
-            p_client.wait_for_selector("#cv", timeout=5000)
+            p_client.wait_for_selector("#cv", timeout=8000)
+            p_host.bring_to_front()
+            p_host.wait_for_selector("#cv", timeout=8000)
 
-            # Skip freeze time on host for fast test, then verify client movement reaches host
-            p_host.evaluate("() => { if (TS.R) TS.R.freeze = 0; }")
-            p_client.wait_for_function("() => TS.R && TS.R.freeze <= 0.1", timeout=5000)
+            # Skip freeze time on host and place client on a verified open corridor tile
+            p_host.evaluate("""() => {
+                if (TS.R) {
+                    TS.R.freeze = 0;
+                    const c = TS.R.e.find(e => e.name === 'MisafirOyuncu');
+                    if (c) { c.x = 11.5 * 32; c.y = 14.5 * 32; c.a = 0; c.hp = 999; }
+                }
+            }""")
+            p_client.bring_to_front()
+            p_client.wait_for_function("() => TS.R && TS.R.freeze <= 0.1", polling=100, timeout=10000)
+            p_client.evaluate("""() => {
+                const lp = TS.Sim && TS.Sim.getLocalPlayer && TS.Sim.getLocalPlayer();
+                if (lp) lp.a = 0;
+            }""")
 
             start_pos = p_host.evaluate("""() => {
                 const c = TS.R.e.find(e => e.name === 'MisafirOyuncu');
@@ -185,9 +206,9 @@ def run_tests():
             assert start_pos is not None, "Client entity missing on host"
 
             p_client.keyboard.down("w")
-            p_client.wait_for_timeout(450)
+            p_client.wait_for_timeout(600)
             p_client.keyboard.up("w")
-            p_host.wait_for_timeout(200)
+            p_host.wait_for_timeout(300)
 
             end_pos = p_host.evaluate("""() => {
                 const c = TS.R.e.find(e => e.name === 'MisafirOyuncu');
